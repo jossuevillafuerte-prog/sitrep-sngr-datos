@@ -1,0 +1,32 @@
+name: Extraer SitRep SNGR
+on:
+  workflow_dispatch: {}   # prueba: solo a mano, sin horario
+permissions:
+  contents: write
+concurrency:
+  group: sitrep
+jobs:
+  extraer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: America/Guayaquil
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Comprobar que la web de la SNGR responde
+        run: curl -sS -L -m 60 -A "Mozilla/5.0" -o /dev/null -w "HTTP %{http_code}, %{size_download} bytes, %{time_total} s\n" https://www.gestionderiesgos.gob.ec/sitrep-eventos-de-lluvias-por-alerta-roja/
+      - run: pip install -r requirements.txt
+      - name: Extraer los SitRep que falten
+        run: python procesar_sitrep.py --descargar --desde 167
+      - name: Guardar el Excel si cambió
+        run: |
+          test -s datos/SitRep_Datos.xlsx
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add datos
+          git diff --cached --quiet || { git commit -m "SitRep actualizado"; git push; }
