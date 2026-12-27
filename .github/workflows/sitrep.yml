@@ -1,6 +1,10 @@
+# Baja de la web de la SNGR los SitRep nacionales que falten, los extrae y guarda el Excel.
+# No usa contraseñas: solo lee una web pública y escribe en este mismo repositorio.
 name: Extraer SitRep SNGR
 on:
-  workflow_dispatch: {}   # prueba: solo a mano, sin horario
+  schedule:
+    - cron: "17 * * * *"   # cada hora, en el minuto 17
+  workflow_dispatch: {}
 permissions:
   contents: write
 concurrency:
@@ -8,24 +12,23 @@ concurrency:
 jobs:
   extraer:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       TZ: America/Guayaquil
       PYTHONIOENCODING: utf-8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
-      - name: Comprobar que la web de la SNGR responde
-        run: curl -sS -L -m 60 -A "Mozilla/5.0" -o /dev/null -w "HTTP %{http_code}, %{size_download} bytes, %{time_total} s\n" https://www.gestionderiesgos.gob.ec/sitrep-eventos-de-lluvias-por-alerta-roja/
-      - run: pip install -r requirements.txt
+      - run: pip install -q -r requirements.txt
       - name: Extraer los SitRep que falten
-        run: python procesar_sitrep.py --descargar --desde 167
-      - name: Guardar el Excel si cambió
+        run: python procesar_sitrep.py --descargar --desde 160
+      - name: Resumir el estado
+        run: python estado.py
+      - name: Guardar si cambió
         run: |
-          test -s datos/SitRep_Datos.xlsx
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add datos

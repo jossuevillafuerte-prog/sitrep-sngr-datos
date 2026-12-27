@@ -119,6 +119,8 @@ def provincia(s: str | None) -> str | None:
     for kk, p in _PROV_CLAVE.items():
         if sorted(kk) == sorted(k):
             return p
+        if len(k) >= 5 and kk[1:] == k:  # el PDF perdió la primera letra ("mbabura")
+            return p
     return limpiar(s)
 
 
@@ -170,7 +172,7 @@ def fecha_iso(s):
 # Lectura de tablas: agrupa filas partidas en varias líneas alrededor de la
 # fila "ancla" (la que trae el número o el dato principal).
 # ----------------------------------------------------------------------------
-def lineas_tabla(tabla):
+def lineas_tabla(tabla, columnas_fijas=False):
     """Lee la tabla palabra por palabra: devuelve [(top, bottom, [celda por columna])] por línea de texto.
     Cada palabra va a la celda (geometría real de su fila) que contiene su centro; las líneas salen de la
     posición vertical del texto, porque pdfplumber a veces junta dos filas de la tabla en una sola."""
@@ -186,8 +188,12 @@ def lineas_tabla(tabla):
                        (o["matrix"][0] > 0.5 and abs(o["matrix"][1]) < 0.1))
     palabras = zona.extract_words(keep_blank_chars=False, y_tolerance=1)
 
+    encabezado = filas[0].cells if columnas_fijas and None not in filas[0].cells else None
+
     def celda_de(w):
         cx, cy = (w["x0"] + w["x1"]) / 2, (w["top"] + w["bottom"]) / 2
+        if encabezado:  # la columna se decide por el ancho del encabezado, aunque la fila venga partida
+            return min(range(ncol), key=lambda i: max(encabezado[i][0] - cx, cx - encabezado[i][2], 0))
         fila = min(filas, key=lambda r: 0 if r.bbox[1] <= cy <= r.bbox[3] else min(abs(cy - r.bbox[1]), abs(cy - r.bbox[3])))
         mejor, dist = 0, 9e9
         for i, c in enumerate(fila.cells):
@@ -219,10 +225,10 @@ def lineas_tabla(tabla):
     return salida
 
 
-def registros(tabla, es_ancla):
+def registros(tabla, es_ancla, columnas_fijas=False):
     """Agrupa las líneas de texto de una fila partida en varias líneas alrededor de la línea "ancla"
     (la que trae el número de fila o el dato principal)."""
-    lineas = lineas_tabla(tabla)
+    lineas = lineas_tabla(tabla, columnas_fijas)
     anclas = [i for i, (_, _, c) in enumerate(lineas) if es_ancla(c)]
     if not anclas:
         return []
@@ -483,12 +489,7 @@ def extraer(ruta_pdf: Path, url: str | None = None) -> dict[str, list[dict]]:
                     out["SitRep_Provincia"].append({"SitRep": n, "Provincia": prov, "Indicador": ind,
                                                     "Valor": num(v), "Orden": orden})
         elif sec == "fallecidos":
-            # el orden de "Fallecidos" y "Fecha" cambió entre versiones del SitRep
-            for r in registros(t, lambda f: es_numero_fila(f) and (fecha_iso(f[-1]) or fecha_iso(f[-2])) is not None):
-                fecha, cant = (r[7], r[6]) if fecha_iso(r[7]) else (r[6], r[7])
-                out["SitRep_Fallecidos"].append({"SitRep": n, "Provincia": provincia(r[1]), "Canton": r[2],
-                                                 "Parroquia": r[3], "Evento": r[5], "Fallecidos": num(cant),
-                                                 "Fecha": fecha_iso(fecha)})
+            out["SitRep_Fallecidos"] += filas_fallecidos(n, t)
         elif sec in ("aloj_abiertos", "aloj_cerrados", "aloj_implementados"):
             for r in registros(t, es_numero_fila):
                 fila = {"SitRep": n, "Provincia": provincia(r[1]), "Canton": r[2], "Parroquia": r[3]}
@@ -521,7 +522,7 @@ def extraer(ruta_pdf: Path, url: str | None = None) -> dict[str, list[dict]]:
                 out["SitRep_COE"].append({"SitRep": n, "Tipo": "Declaratoria de alerta", "Nivel": r[0].split()[-1],
                                           "Provincia": provincia(r[1]), "Canton": none_si_guion(r[2]),
                                           "Parroquia": none_si_guion(r[3]), "Fecha": fecha_iso(r[4]),
-                                          "NivelAlerta": r[5]})
+                                          "NivelAlerta": solo_nivel(r[5])})
         elif sec in ("emerg_prov", "emerg_cant", "emerg_parr"):
             for r in registros(t, es_numero_fila):
                 vals = r
@@ -577,6 +578,31 @@ def extraer(ruta_pdf: Path, url: str | None = None) -> dict[str, list[dict]]:
         out["SitRep_AltoImpacto"] = alto_impacto(n, m[1])
 
     return out
+
+
+def solo_tipo(s):
+    """Quita restos de la descripción pegados delante del tipo de evento («se del Deslizamiento»)."""
+    for t in TIPOS_EVENTO:
+        if s and clave(s) != clave(t) and clave(s).endswith(clave(t)):
+            return t
+    return s
+
+
+def solo_nivel(s):
+    """Nivel de alerta sin el texto de la resolución: «... declarar la ALERTA ROJA en todo...» -> «Rojo»."""
+    m = re.search(r"\b(roj|naranja|amarill)[oa]?\b", s or "", re.I)
+    return {"roj": "Rojo", "naranja": "Naranja", "amarill": "Amarillo"}[m[1].lower()] if m else none_si_guion((s or "")[:30])
+
+
+def filas_fallecidos(n, t):
+    salida = []
+    # el orden de "Fallecidos" y "Fecha" cambió entre versiones del SitRep
+    for r in registros(t, lambda f: es_numero_fila(f) and (fecha_iso(f[-1]) or fecha_iso(f[-2])) is not None,
+                       columnas_fijas=True):
+        fecha, cant = (r[7], r[6]) if fecha_iso(r[7]) else (r[6], r[7])
+        salida.append({"SitRep": n, "Provincia": provincia(r[1]), "Canton": r[2], "Parroquia": r[3],
+                       "Evento": solo_tipo(r[5]), "Fallecidos": num(cant), "Fecha": fecha_iso(fecha)})
+    return salida
 
 
 def none_si_guion(s):
