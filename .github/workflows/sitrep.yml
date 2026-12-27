@@ -5,6 +5,8 @@ on:
   schedule:
     - cron: "13,33 * * * *"   # dos veces por hora, por si GitHub se salta alguna
   workflow_dispatch: {}
+  repository_dispatch:   # lo lanza Power Automate cada hora
+    types: [extraer-sitrep]
 permissions:
   contents: write
 concurrency:
