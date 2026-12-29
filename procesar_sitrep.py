@@ -400,12 +400,15 @@ def extraer(ruta_pdf: Path, url: str | None = None) -> dict[str, list[dict]]:
     out["SitRep_Cabecera"].append(cab)
 
     # --- Resumen de afectaciones (texto "Indicador: valor") ----------------
-    m = re.search(r"se han registrado las siguientes afectaciones:(.*?)Nota aclaratoria", texto, re.S)
+    m = re.search(r"se han registrado las siguientes afectaciones:(.*?)(?:Nota aclaratoria|\n\* Estas cifras|\n4\. Detalle de afectaciones)", texto, re.S)  # el SitRep 172 ya no trae la nota
     if m:
         grupo, orden = None, 0
         bloque = m[1].replace("Centros Educativos Afectados a la Centros Educativos Afectados", "")
         bloque = re.sub(r"\n(\d[\d.,]*) (\d[\d.,]*)\nInfraestructura: Funcionalmente:",
                         r"\nCentros educativos afectados a la infraestructura: \1 Centros educativos afectados funcionalmente: \2", bloque)
+        # desde el SitRep 172 los centros de salud van en un recuadro de dos columnas
+        bloque = re.sub(r"Establecimientos de Salud Afectados NO\n.*?\n([\d.]+) Operativos:\s*([\d.]+)\nOperativos:[^\n]*(?:\n(?!Afectaciones)[^\n]*)*",
+                        r"Centros Salud Afectados: \1 Centros salud no operativos: \2", bloque)
         for ln in bloque.splitlines():
             ln = ln.strip()
             if not ln or ln.startswith("Fuente"):
@@ -727,6 +730,8 @@ def comprobar(nuevos) -> list[str]:
         if total is None or suma != total:
             avisos.append(f"{nombre}: la portada dice {total} y el detalle suma {suma}")
 
+    if not nuevos["SitRep_Indicadores"]:
+        avisos.append("Indicadores: no se leyó el cuadro de afectaciones (¿cambió el formato del PDF?)")
     cuadra("Eventos", cab.get("Eventos"), nuevos["SitRep_EventosTipo"], "Eventos")
     cuadra("Personas impactadas", cab.get("PersonasImpactadas"),
            [f for f in nuevos["SitRep_Provincia"] if f["Indicador"] == "Personas impactadas"], "Valor")
