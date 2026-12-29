@@ -17,6 +17,9 @@ fallecidas ni textos de declaratorias (pueden contener nombres de personas).
 """
 from __future__ import annotations
 
+import time
+import json
+import hashlib
 import argparse
 import bisect
 import datetime as dt
@@ -37,6 +40,8 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 # ----------------------------------------------------------------------------
 CARPETA_SITREP = Path("pdf")
 EXCEL_DEFECTO = Path("datos") / "SitRep_Datos.xlsx"
+ARCHIVO_ALERTA, ORIGEN = "alerta_nube.json", "GitHub"  # lo lee Power Automate
+ESPERA_WEB = 40  # segundos entre reintentos
 URL_LISTADO = "https://www.gestionderiesgos.gob.ec/sitrep-eventos-de-lluvias-por-alerta-roja/"
 PATRON_PDF = re.compile(r"SitRep_No_(\d+)_Lluvias_\d[^/\"']*\.pdf$", re.I)  # solo nacionales: los provinciales llevan el nombre de la provincia
 
@@ -743,6 +748,43 @@ def comprobar(nuevos) -> list[str]:
     return avisos
 
 
+def calcular_alertas(datos, errores=()) -> list[str]:
+    """Problemas de lectura del último SitRep, en textos estables (sin hora) para no repetir el mismo correo."""
+    alertas = list(errores)
+    numeros = sorted({r["SitRep"] for r in datos["SitRep_Cabecera"]})
+    if not numeros:
+        return alertas + ["El Excel no tiene ningún SitRep"]
+    n = numeros[-1]
+    de = lambda k: {h: [r for r in filas if r["SitRep"] == k] for h, filas in datos.items()}
+    actual = de(n)
+    alertas += [f"SitRep {n}: {a}" for a in comprobar(actual)]
+    faltan = [str(k) for k in range(numeros[0], n) if k not in numeros]
+    if faltan:
+        alertas.append("Faltan los SitRep " + ", ".join(faltan))
+    if len(numeros) > 1:  # lo que el anterior traía y este no
+        previo = de(numeros[-2])
+        for h in ESQUEMA:
+            if h not in ("SitRep_AltoImpacto", "SitRep_Indicadores") and previo[h] and not actual[h]:
+                alertas.append(f"SitRep {n}: la tabla {h.split('_')[1]} salió vacía y en el anterior tenía {len(previo[h])} filas")
+        for c in ("Publicacion", "Corte", "Cantones", "Parroquias", "NivelAlerta", "PuntosImportantes"):
+            if previo["SitRep_Cabecera"][0].get(c) and not actual["SitRep_Cabecera"][0].get(c):
+                alertas.append(f"SitRep {n}: no se leyó el dato {c} de la portada")
+        if actual["SitRep_Indicadores"]:
+            ind = lambda d: {r["Indicador"] for r in d["SitRep_Indicadores"]}
+            for i in ("Personas damnificadas", "Viviendas afectadas", "Viviendas destruidas"):
+                if i in ind(previo) - ind(actual):
+                    alertas.append(f"SitRep {n}: no se leyó el indicador {i}")
+    return alertas
+
+
+def guardar_alertas(ruta: Path, origen: str, alertas: list[str]):
+    """Deja un JSON que Power Automate lee para enviar el correo. Solo se reescribe si cambia."""
+    ident = hashlib.sha256("\n".join(alertas).encode("utf-8")).hexdigest()[:16] if alertas else ""
+    texto = json.dumps({"origen": origen, "alerta_id": ident, "alertas": alertas}, ensure_ascii=False, indent=2) + "\n"
+    if not ruta.exists() or ruta.read_text(encoding="utf-8") != texto:
+        ruta.write_text(texto, encoding="utf-8", newline="\n")
+
+
 def integrar(datos, nuevos, n):
     for hoja in ESQUEMA:
         datos[hoja] = [r for r in datos[hoja] if r.get("SitRep") != n] + nuevos[hoja]
@@ -797,13 +839,30 @@ def main():
 
     datos = leer_excel(args.excel)
     hechos = {r["SitRep"] for r in datos["SitRep_Cabecera"]}
-    urls = {}
+    urls, errores = {}, []
     if args.descargar:
-        urls = listar_web()
+        try:
+            for intento in range(3):  # un corte breve del sitio no debe generar un correo
+                try:
+                    urls = listar_web()
+                    break
+                except Exception:
+                    if intento == 2:
+                        raise
+                    time.sleep(ESPERA_WEB)
+            if not urls:
+                errores.append("La página de la SNGR no muestra ningún SitRep nacional (¿cambió el sitio o los nombres de archivo?)")
+        except Exception as e:
+            errores.append("No se pudo leer la página de la SNGR")
+            print(f"{dt.datetime.now():%Y-%m-%d %H:%M} ERROR al leer la web: {e}", file=sys.stderr)
         for nombre, url in urls.items():
             nro = int(PATRON_PDF.search(nombre)[1])
             if nro >= args.desde and nro not in hechos and not (args.carpeta / nombre).exists():
-                descargar(url, args.carpeta)
+                try:
+                    descargar(url, args.carpeta)
+                except Exception as e:
+                    errores.append(f"No se pudo descargar {nombre}")
+                    print(f"{dt.datetime.now():%Y-%m-%d %H:%M} ERROR al descargar {nombre}: {e}", file=sys.stderr)
 
     pdfs = args.pdf or sorted(args.carpeta.glob("SitRep_No_*.pdf"), key=lambda p: numero_archivo(p) or 0)
     cambios = 0
@@ -815,6 +874,8 @@ def main():
             nuevos = extraer(p, urls.get(p.name))
         except Exception as e:  # un PDF raro no debe frenar al resto
             print(f"{dt.datetime.now():%Y-%m-%d %H:%M} ERROR {p.name}: {e}", file=sys.stderr)
+            if "provinciales" not in str(e):  # los provinciales se descartan a propósito
+                errores.append(f"No se pudo leer {p.name}: {type(e).__name__}")
             continue
         nuevos["SitRep_AltoImpacto"] = []  # texto libre: no se publica
         n = nuevos["SitRep_Cabecera"][0]["SitRep"]
@@ -836,7 +897,8 @@ def main():
     if cambios:
         escribir_excel(args.excel, datos)
         print(f"Excel actualizado: {args.excel} ({cambios} SitRep)")
-    elif not args.log:  # en la tarea programada no se llena el registro cada 15 min
+    guardar_alertas(args.excel.with_name(ARCHIVO_ALERTA), ORIGEN, calcular_alertas(datos, errores))
+    if not cambios and not args.log:  # en la tarea programada no se llena el registro cada 15 min
         print("Sin SitRep nuevos.")
 
 
