@@ -1,10 +1,10 @@
 {
-  "ultimo_sitrep": 176,
-  "corte": "2026-12-31T12:09:00",
-  "total_sitrep": 66,
+  "ultimo_sitrep": 177,
+  "corte": "2026-12-31T15:07:00",
+  "total_sitrep": 67,
   "faltan": [],
   "cuadra": true,
   "avisos": [],
-  "excel_bytes": 1536408,
-  "excel_sha256": "9f185b0b4969d086c318854580a7c29b94078d736e35f6fd5bf5bb964d8deb14"
+  "excel_bytes": 1567855,
+  "excel_sha256": "2e8367621f777ee6c5876589da90a35ba6cddfb14cc26c96d4bb052ad51d1f6f"
 }
